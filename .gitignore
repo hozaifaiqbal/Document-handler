@@ -1,9 +1,5 @@
-.env
-credentials/
-*.json
-.venv/
-venv/
+private/
+generated_pdfs/
 __pycache__/
-reports/
-data/exports/
-learnings.txt
+*.pyc
+

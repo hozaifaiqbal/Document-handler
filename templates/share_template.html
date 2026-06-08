@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Document Access Sheet</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 20mm;
+    }
+
+    body {
+      color: #172026;
+      font-family: Arial, sans-serif;
+      font-size: 11pt;
+      line-height: 1.45;
+    }
+
+    .header {
+      border-bottom: 2px solid #1f6f5b;
+      margin-bottom: 20px;
+      padding-bottom: 12px;
+    }
+
+    h1 {
+      color: #1f6f5b;
+      font-size: 22pt;
+      margin: 0 0 6px;
+    }
+
+    .meta {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 24px;
+      margin-bottom: 24px;
+    }
+
+    .label {
+      color: #52616b;
+      font-size: 8.5pt;
+      text-transform: uppercase;
+    }
+
+    .value {
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    table {
+      border-collapse: collapse;
+      margin-top: 12px;
+      width: 100%;
+    }
+
+    th {
+      background: #eef6f3;
+      color: #1f453b;
+      text-align: left;
+    }
+
+    th, td {
+      border: 1px solid #cfd8dc;
+      padding: 9px;
+      vertical-align: top;
+    }
+
+    a {
+      color: #1455a0;
+      word-break: break-all;
+    }
+
+    .notice {
+      background: #fff8e1;
+      border: 1px solid #e7c75f;
+      margin-top: 26px;
+      padding: 12px;
+    }
+
+    .watermark {
+      color: rgba(31, 111, 91, 0.08);
+      font-size: 48pt;
+      font-weight: 700;
+      left: 12%;
+      position: fixed;
+      top: 45%;
+      transform: rotate(-28deg);
+      z-index: -1;
+    }
+
+    .footer {
+      color: #65737e;
+      font-size: 9pt;
+      margin-top: 26px;
+    }
+  </style>
+</head>
+<body>
+  {% if watermark %}
+    <div class="watermark">{{ watermark }}</div>
+  {% endif %}
+
+  <section class="header">
+    <h1>Document Access Sheet</h1>
+    <div>Share ID: DH-{{ "%05d"|format(share_id) }}</div>
+  </section>
+
+  <section class="meta">
+    <div>
+      <div class="label">Recipient</div>
+      <div class="value">{{ recipient }}</div>
+    </div>
+    <div>
+      <div class="label">Purpose</div>
+      <div class="value">{{ purpose }}</div>
+    </div>
+    <div>
+      <div class="label">Valid Until</div>
+      <div class="value">{{ expires_on }}</div>
+    </div>
+    <div>
+      <div class="label">Access Mode</div>
+      <div class="value">{{ access_mode }}</div>
+    </div>
+  </section>
+
+  <h2>Documents Shared</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 28%;">Document</th>
+        <th style="width: 18%;">Category</th>
+        <th style="width: 16%;">Sensitivity</th>
+        <th>Access</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for doc in documents %}
+      <tr>
+        <td>{{ doc["name"] }}</td>
+        <td>{{ doc["category"] }}</td>
+        <td>{{ doc["sensitivity"] }}</td>
+        <td>
+          {% if doc["access_url"] %}
+            <a href="{{ doc["access_url"] }}">{{ doc["access_url"] }}</a>
+          {% else %}
+            Access link was not generated for this document.
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <section class="notice">
+    This access sheet is confidential and intended only for the named recipient and purpose.
+    Do not forward, upload, archive, or use these documents for any other purpose without written permission.
+  </section>
+
+  <section class="footer">
+    Generated at {{ generated_at }}. Revoke or rotate document links after the stated purpose is complete.
+  </section>
+</body>
+</html>

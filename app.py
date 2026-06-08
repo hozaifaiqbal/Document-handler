@@ -1,313 +1,365 @@
-import sys
+from __future__ import annotations
+
+from datetime import date, timedelta
 from pathlib import Path
 
-
-PROJECT_ROOT = Path(__file__).resolve().parent
-SRC_PATH = PROJECT_ROOT / "src"
-
-sys.path.insert(0, str(SRC_PATH))
-
-import plotly.express as px
 import streamlit as st
 
-import pandas as pd
-import os
-
-def load_uploaded_file(uploaded_file):
-    if uploaded_file.name.endswith(".csv"):
-        transactions = pd.read_csv(uploaded_file)
-        stock_master = pd.DataFrame()
-        return transactions, stock_master
-
-    if uploaded_file.name.endswith((".xlsx", ".xls")):
-        excel_file = pd.ExcelFile(uploaded_file)
-
-        transactions = pd.read_excel(excel_file, sheet_name="1_TRANSACTIONS")
-
-        if "2_STOCK_MASTER" in excel_file.sheet_names:
-            stock_master = pd.read_excel(excel_file, sheet_name="2_STOCK_MASTER")
-        else:
-            stock_master = pd.DataFrame()
-
-        return transactions, stock_master
-
-    raise ValueError("Please upload a CSV or Excel file.")
-
-from google_sheets import load_all_sheets
-from data_cleaning import clean_transactions
-from portfolio_engine import (
-    calculate_positions,
-    add_market_values,
-    calculate_portfolio_summary,
-)
-from benchmark import calculate_benchmark_comparison, get_performance_message
-from stock_metadata import enrich_positions_with_metadata
-from risk_metrics import calculate_risk_metrics
-from template_generator import (
-    create_excel_template,
-    create_sample_transactions,
-    create_stock_master_template,
-)
-from report_generator import generate_dashboard_pdf_report
+import database as db
+from config import PUBLIC_BASE_URL, make_access_url
+from pdf_service import generate_share_pdf
+from security import decrypt_file, encrypt_uploaded_file
 
 
-
-st.set_page_config(
-    page_title="Stock Metrics Dashboard",
-    page_icon="📈",
-    layout="wide",
-)
-
-st.title("Stock Metrics Dashboard")
-
-template_file = create_excel_template()
-
-st.download_button(
-    label="Download Template & Fill Data",
-    data=template_file,
-    file_name="stock_dashboard_template.xlsx",
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-)
-st.caption(
-    "Your data stays private. Download the template, fill it locally, and upload it here to generate your dashboard.\n\n"
-    "Demo dashboard assumes Rs 1,00,000 invested equally in Reliance, TCS, UltraTech Cement, and Asian Paints on 2020-01-01. UltraTech Cement is shown as sold, while the other three remain open holdings."
-)
-
-st.sidebar.header("Data Source")
-
-show_google_sheet_mode = (
-    os.getenv("SHOW_GOOGLE_SHEET_MODE", "false").lower() == "true"
-)
-
-data_source_options = ["Upload CSV/Excel"]
-
-if show_google_sheet_mode:
-    data_source_options.append("Google Sheet")
-
-data_source = st.sidebar.radio(
-    "Choose input method",
-    data_source_options,
-)
-
-uploaded_file = None
-
-if data_source == "Upload CSV/Excel":
-    st.sidebar.caption(
-        "Download the template, fill your data locally, then upload it here."
-    )
-
-    uploaded_file = st.sidebar.file_uploader(
-        "Upload portfolio file",
-        type=["csv", "xlsx", "xls"],
-    )
-
-with st.spinner("Loading portfolio data..."):
-    if data_source == "Google Sheet":
-        data = load_all_sheets()
-        raw_transactions = data["transactions"]
-        stock_master = data.get("stock_master", pd.DataFrame())
-
-    else:
-        if uploaded_file is None:
-            st.info("Showing demo dashboard. Upload your filled template to view your own portfolio.")
-            raw_transactions = create_sample_transactions()
-            stock_master = create_stock_master_template()
-        else:
-            raw_transactions, stock_master = load_uploaded_file(uploaded_file)
-
-
-    transactions = clean_transactions(raw_transactions)
-    positions = calculate_positions(transactions)
-    positions = add_market_values(positions)
-
-    if not stock_master.empty:
-        try:
-            positions = enrich_positions_with_metadata(positions, stock_master)
-        except Exception:
-            pass
-
-    summary = calculate_portfolio_summary(positions)
-    benchmark = calculate_benchmark_comparison(transactions, summary)
-    risk_metrics = calculate_risk_metrics(positions)
-    messages = get_performance_message(benchmark)
-
-st.subheader("Portfolio Summary")
-st.divider()
-
-if st.button("Prepare PDF Report"):
-    with st.spinner("Creating PDF report..."):
-        pdf_path = generate_dashboard_pdf_report(
-            positions=positions,
-            summary=summary,
-            benchmark=benchmark,
-            messages=messages,
-            risk_metrics=risk_metrics,
-        )
-
-        st.session_state["dashboard_pdf_bytes"] = Path(pdf_path).read_bytes()
-        st.session_state["dashboard_pdf_name"] = Path(pdf_path).name
-
-if "dashboard_pdf_bytes" in st.session_state:
-    st.download_button(
-        label="Download PDF Report",
-        data=st.session_state["dashboard_pdf_bytes"],
-        file_name=st.session_state["dashboard_pdf_name"],
-        mime="application/pdf",
-    )
-
-
-st.subheader("Portfolio Summary")
-
-row1 = st.columns(4)
-row1[0].metric("Lifetime Capital Deployed", f"₹{summary['lifetime_capital_deployed']:,.0f}")
-row1[1].metric("Open Capital", f"₹{summary['open_capital']:,.0f}")
-row1[2].metric("Current Open Value", f"₹{summary['current_value']:,.0f}")
-row1[3].metric("Open Positions", summary["open_positions_count"])
-
-row2 = st.columns(4)
-row2[0].metric("Realized P&L", f"₹{summary['realized_pnl']:,.0f}")
-row2[1].metric("Unrealized P&L", f"₹{summary['unrealized_pnl']:,.0f}")
-row2[2].metric("Total P&L", f"₹{summary['total_pnl']:,.0f}")
-row2[3].metric("Lifetime Return", f"{summary['lifetime_return_pct']}%")
-
-row3 = st.columns(4)
-row3[0].metric("Lifetime CAGR", f"{summary['lifetime_cagr_pct']}%")
-row3[1].metric("Open Return", f"{summary['open_return_pct']}%")
-row3[2].metric("Open CAGR", f"{summary['open_cagr_pct']}%")
-row3[3].metric("Worst by Amount", summary["worst_by_amount"])
-
-row4 = st.columns(4)
-row4[0].metric("Best by Amount", summary["best_by_amount"])
-row4[1].metric("Best by %", summary["best_by_pct"])
-row4[2].metric("Worst by %", summary["worst_by_pct"])
-
-st.subheader("Benchmark Comparison")
-
-bench_cols = st.columns(4)
-
-bench_cols[0].metric("Nifty 50 Return", f"{benchmark['nifty_return_pct']}%")
-bench_cols[1].metric("Your Alpha vs Nifty", f"{benchmark['nifty_alpha_pct']}%")
-bench_cols[2].metric("USD-INR Change", f"{benchmark['usd_inr_return_pct']}%")
-bench_cols[3].metric("FD CAGR Alpha", f"{benchmark['fd_alpha_pct']}%")
-
-st.info(messages["nifty_message"])
-st.info(messages["fd_message"])
-
-
-st.divider()
-
-st.subheader("Risk Metrics")
-
-risk_cols = st.columns(4)
-
-risk_cols[0].metric("Beta", risk_metrics["portfolio_beta"])
-risk_cols[1].metric("Alpha", f"{risk_metrics['portfolio_alpha_pct']}%")
-risk_cols[2].metric("Volatility", f"{risk_metrics['annual_volatility_pct']}%")
-risk_cols[3].metric("Sharpe Ratio", risk_metrics["sharpe_ratio"])
-
-risk_cols_2 = st.columns(4)
-
-risk_cols_2[0].metric("Sortino Ratio", risk_metrics["sortino_ratio"])
-risk_cols_2[1].metric("Max Drawdown", f"{risk_metrics['max_drawdown_pct']}%")
-risk_cols_2[2].metric("Correlation vs Nifty", risk_metrics["correlation_with_benchmark"])
-
-
-st.divider()
-
-
-display_columns = [
-    "ticker",
-    "company_name",
-    "sector",
-    "open_quantity",
-    "average_buy_price",
-    "current_price",
-    "remaining_cost",
-    "current_value",
-    "realized_pnl",
-    "unrealized_pnl",
-    "total_pnl",
-    "total_return_pct",
-    "open_cagr_pct",
-    "allocation_pct",
-    "holding_days",
+DOCUMENT_CATEGORIES = [
+    "Identity",
+    "Address",
+    "Education",
+    "Employment",
+    "Financial",
+    "Travel",
+    "Other",
 ]
 
+SENSITIVITY_LEVELS = ["High", "Medium", "Low"]
+ACCESS_MODES = ["View only", "Download allowed", "Manual approval required"]
 
-st.subheader("Live Positions")
-st.dataframe(
-    positions[display_columns],
-    use_container_width=True,
-    hide_index=True,
-)
 
-st.divider()
-
-left, right = st.columns(2)
-
-with left:
-    st.subheader("Stock Allocation")
-    fig_allocation = px.pie(
-        positions,
-        names="ticker",
-        values="current_value",
-        hole=0.35,
+def page_setup() -> None:
+    st.set_page_config(
+        page_title="Private Document Handler",
+        layout="wide",
     )
-    st.plotly_chart(fig_allocation, use_container_width=True)
+    db.init_db()
 
-left, right = st.columns(2)
 
-with left:
-    st.subheader("Sector Allocation")
-    sector_df = (
-        positions.groupby("final_sector", as_index=False)
-        .agg(current_value=("current_value", "sum"))
+def access_portal_view(token: str) -> None:
+    st.title("Secure Document Access")
+    details = db.get_access_token_details(token)
+    if details is None:
+        st.error("This access link is invalid.")
+        return
+
+    expires_on = date.fromisoformat(details["expires_on"])
+    session_key = f"token_claimed_{token}"
+    already_claimed_here = bool(st.session_state.get(session_key))
+    is_expired = date.today() > expires_on
+    is_revoked = details["status"] != "ACTIVE" or details["share_status"] != "ACTIVE"
+    is_used_up = (
+        int(details["access_count"]) >= int(details["max_accesses"])
+        and not already_claimed_here
     )
-    fig_sector = px.pie(
-        sector_df,
-        names="final_sector",
-        values="current_value",
-        hole=0.35,
+
+    if is_revoked:
+        st.error("This access link has been revoked.")
+        return
+    if is_expired:
+        st.error("This access link has expired.")
+        return
+    if is_used_up:
+        st.error("This access link has already been used.")
+        return
+
+    display_access_count = int(details["access_count"])
+    if not already_claimed_here:
+        db.record_token_access(token)
+        st.session_state[session_key] = True
+        display_access_count += 1
+
+    st.success("Access approved.")
+    st.write(f"**Document:** {details['name']}")
+    st.write(f"**Recipient:** {details['recipient']}")
+    st.write(f"**Purpose:** {details['purpose']}")
+    st.write(f"**Valid until:** {details['expires_on']}")
+    st.write(
+        f"**Access limit:** {display_access_count} of {details['max_accesses']} used"
     )
-    st.plotly_chart(fig_sector, use_container_width=True)
 
-with right:
-    st.subheader("Industry Allocation")
-    industry_df = (
-        positions.groupby("final_industry", as_index=False)
-        .agg(current_value=("current_value", "sum"))
+    if details["storage_type"] == "encrypted_file":
+        try:
+            data = decrypt_file(details["encrypted_path"])
+        except Exception:
+            st.error("The encrypted file could not be opened. Check the master key.")
+            return
+        st.download_button(
+            "Download document",
+            data=data,
+            file_name=details["original_filename"] or f"{details['name']}.bin",
+            key=f"recipient_download_{token}",
+        )
+    elif details["external_url"]:
+        st.warning("This document record points to an external link.")
+        st.link_button("Open document link", details["external_url"])
+    else:
+        st.error("This document has no accessible file attached.")
+
+
+def add_document_view() -> None:
+    st.subheader("Add a Document")
+    source_type = st.radio(
+        "Document source",
+        ["Encrypted local upload", "Existing secure link"],
+        horizontal=True,
     )
-    fig_industry = px.pie(
-        industry_df,
-        names="final_industry",
-        values="current_value",
-        hole=0.35,
+
+    with st.form("add_document_form", clear_on_submit=True):
+        name = st.text_input("Document name", placeholder="PAN Card")
+        category = st.selectbox("Category", DOCUMENT_CATEGORIES)
+        sensitivity = st.selectbox("Sensitivity", SENSITIVITY_LEVELS)
+        notes = st.text_area("Private notes", placeholder="Optional internal note")
+
+        uploaded_file = None
+        external_url = None
+        if source_type == "Encrypted local upload":
+            uploaded_file = st.file_uploader(
+                "Upload file to encrypted local vault",
+                type=["pdf", "png", "jpg", "jpeg", "doc", "docx"],
+            )
+        else:
+            external_url = st.text_input(
+                "Secure link",
+                placeholder="Paste a restricted Google Drive or cloud link",
+            )
+
+        submitted = st.form_submit_button("Save document")
+
+    if submitted:
+        if not name.strip():
+            st.error("Please enter a document name.")
+            return
+        if source_type == "Encrypted local upload" and uploaded_file is None:
+            st.error("Please upload a file.")
+            return
+        if source_type == "Existing secure link" and not external_url:
+            st.error("Please add a secure link.")
+            return
+
+        encrypted_path = None
+        checksum = None
+        original_filename = None
+        storage_type = "external_link"
+
+        if uploaded_file is not None:
+            original_filename = uploaded_file.name
+            encrypted_path, checksum = encrypt_uploaded_file(
+                uploaded_file.name,
+                uploaded_file.getvalue(),
+            )
+            storage_type = "encrypted_file"
+
+        db.add_document(
+            name=name.strip(),
+            category=category,
+            sensitivity=sensitivity,
+            storage_type=storage_type,
+            original_filename=original_filename,
+            encrypted_path=encrypted_path,
+            external_url=external_url,
+            checksum=checksum,
+            notes=notes,
+        )
+        st.success("Document saved privately.")
+
+
+def library_view() -> None:
+    st.subheader("Document Library")
+    docs = db.list_documents()
+    if not docs:
+        st.info("No documents added yet.")
+        return
+
+    for doc in docs:
+        with st.expander(f"{doc['name']} - {doc['category']}"):
+            col1, col2, col3 = st.columns(3)
+            col1.write(f"**Sensitivity:** {doc['sensitivity']}")
+            col2.write(f"**Storage:** {doc['storage_type'].replace('_', ' ')}")
+            col3.write(f"**Added:** {doc['created_at']}")
+            if doc["original_filename"]:
+                st.write(f"**Original file:** {doc['original_filename']}")
+            if doc["external_url"]:
+                st.write(f"**Secure link:** {doc['external_url']}")
+            if doc["notes"]:
+                st.write(f"**Notes:** {doc['notes']}")
+            if doc["storage_type"] == "encrypted_file":
+                try:
+                    data = decrypt_file(doc["encrypted_path"])
+                    st.download_button(
+                        "Download decrypted copy",
+                        data=data,
+                        file_name=doc["original_filename"] or f"{doc['name']}.bin",
+                        key=f"download_{doc['id']}",
+                    )
+                except Exception:
+                    st.warning("Could not decrypt this file. Check the master key.")
+
+
+def share_builder_view() -> None:
+    st.subheader("Create a Sharing PDF")
+    st.caption(f"Temporary links will use this base address: {PUBLIC_BASE_URL}")
+    docs = db.list_documents()
+    if not docs:
+        st.info("Add documents first, then generate sharing PDFs.")
+        return
+
+    with st.form("share_form"):
+        col1, col2 = st.columns(2)
+        recipient = col1.text_input("Recipient", placeholder="ABC Company / HR team")
+        purpose = col2.text_input("Purpose", placeholder="Employment verification")
+        expires_on = col1.date_input(
+            "Valid until",
+            value=date.today() + timedelta(days=7),
+            min_value=date.today(),
+        )
+        access_mode = col2.selectbox("Access mode", ACCESS_MODES)
+        max_accesses = col1.number_input(
+            "Allowed opens per document link",
+            min_value=1,
+            max_value=25,
+            value=1,
+            step=1,
+        )
+        watermark = st.text_input(
+            "Watermark / confidentiality text",
+            placeholder="Shared only with ABC Company for employment verification",
+        )
+
+        st.markdown("**Select documents**")
+        selected_ids: list[int] = []
+        for doc in docs:
+            label = f"{doc['name']} ({doc['category']}, {doc['sensitivity']})"
+            if st.checkbox(label, key=f"doc_{doc['id']}"):
+                selected_ids.append(int(doc["id"]))
+
+        submitted = st.form_submit_button("Generate PDF")
+
+    if submitted:
+        if not recipient.strip() or not purpose.strip():
+            st.error("Recipient and purpose are required.")
+            return
+        if not selected_ids:
+            st.error("Select at least one document.")
+            return
+
+        selected_docs = db.get_documents_by_ids(selected_ids)
+        share_id = db.create_share(
+            recipient=recipient.strip(),
+            purpose=purpose.strip(),
+            expires_on=expires_on.isoformat(),
+            access_mode=access_mode,
+            watermark=watermark.strip(),
+            document_ids=selected_ids,
+        )
+        token_by_doc_id = db.create_access_tokens(
+            share_id=share_id,
+            document_ids=selected_ids,
+            expires_on=expires_on.isoformat(),
+            max_accesses=int(max_accesses),
+        )
+        pdf_documents = []
+        for doc in selected_docs:
+            item = dict(doc)
+            item["access_url"] = make_access_url(token_by_doc_id[int(doc["id"])])
+            pdf_documents.append(item)
+
+        pdf_path = generate_share_pdf(
+            share_id=share_id,
+            recipient=recipient.strip(),
+            purpose=purpose.strip(),
+            expires_on=expires_on.strftime("%d %b %Y"),
+            access_mode=f"{access_mode}, {int(max_accesses)} allowed open(s)",
+            watermark=watermark.strip(),
+            documents=pdf_documents,
+        )
+        db.update_share_pdf_path(share_id, pdf_path)
+        st.success("Sharing PDF generated.")
+        with Path(pdf_path).open("rb") as pdf_file:
+            st.download_button(
+                "Download generated PDF",
+                data=pdf_file.read(),
+                file_name=Path(pdf_path).name,
+                mime="application/pdf",
+            )
+
+
+def audit_view() -> None:
+    st.subheader("Sharing Audit")
+    shares = db.list_shares()
+    if not shares:
+        st.info("No sharing PDFs generated yet.")
+        return
+
+    for share in shares:
+        with st.expander(
+            f"#{share['id']} - {share['recipient']} - {share['status']}"
+        ):
+            col1, col2, col3 = st.columns(3)
+            col1.write(f"**Purpose:** {share['purpose']}")
+            col2.write(f"**Expires:** {share['expires_on']}")
+            col3.write(f"**Documents:** {share['document_count']}")
+            st.write(f"**Created:** {share['created_at']}")
+            if share["pdf_path"]:
+                st.write(f"**PDF:** {share['pdf_path']}")
+            tokens = db.list_tokens_for_share(int(share["id"]))
+            if tokens:
+                st.markdown("**Document links**")
+                for token in tokens:
+                    token_status = token["status"]
+                    used = f"{token['access_count']}/{token['max_accesses']}"
+                    st.write(
+                        f"{token['name']} - {token_status} - used {used} - expires {token['expires_on']}"
+                    )
+                    if token_status == "ACTIVE":
+                        if st.button(
+                            f"Revoke {token['name']}",
+                            key=f"revoke_token_{token['token']}",
+                        ):
+                            db.revoke_token(token["token"])
+                            st.rerun()
+            if share["status"] == "ACTIVE":
+                if st.button("Mark as revoked", key=f"revoke_{share['id']}"):
+                    db.revoke_share(int(share["id"]))
+                    st.rerun()
+
+
+def privacy_notes_view() -> None:
+    st.subheader("Privacy Rules Built Into This Version")
+    st.markdown(
+        """
+        - Uploaded originals are encrypted before being stored in the local vault.
+        - Generated PDFs only include the documents selected for that recipient.
+        - Each selected document gets a temporary app-generated access link.
+        - Each access link has an expiry date and a limited number of allowed opens.
+        - The master document library is never exported as one public file.
+        - Every generated PDF is recorded in the audit log.
+        - Revoking a share disables every document link inside that sharing PDF.
+        """
     )
-    st.plotly_chart(fig_industry, use_container_width=True)
 
 
-st.divider()
+def main() -> None:
+    page_setup()
+    token = st.query_params.get("token")
+    if token:
+        access_portal_view(str(token))
+        return
 
-left, right = st.columns(2)
+    st.title("Private Document Handler")
+    st.caption("Create purpose-specific document sharing PDFs without exposing your whole library.")
 
-with left:
-    st.subheader("Total P&L by Stock")
-    fig_pnl = px.bar(
-        positions.sort_values("total_pnl"),
-        x="ticker",
-        y="total_pnl",
-        color="total_pnl",
-        text="total_pnl",
+    tab_add, tab_library, tab_share, tab_audit, tab_privacy = st.tabs(
+        ["Add", "Library", "Create PDF", "Audit", "Privacy"]
     )
-    st.plotly_chart(fig_pnl, use_container_width=True)
+    with tab_add:
+        add_document_view()
+    with tab_library:
+        library_view()
+    with tab_share:
+        share_builder_view()
+    with tab_audit:
+        audit_view()
+    with tab_privacy:
+        privacy_notes_view()
 
-with right:
-    st.subheader("Return % by Stock")
-    fig_return = px.bar(
-        positions.sort_values("total_return_pct"),
-        x="ticker",
-        y="total_return_pct",
-        color="total_return_pct",
-        text="total_return_pct",
-    )
-    st.plotly_chart(fig_return, use_container_width=True)
+
+if __name__ == "__main__":
+    main()

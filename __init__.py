@@ -1,0 +1,2 @@
+"""Private document handler app."""
+
